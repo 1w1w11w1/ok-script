@@ -15,6 +15,8 @@
     - [Box.relative\_with\_variance](#boxrelative_with_variance)
     - [Box.find\_closest\_box](#boxfind_closest_box)
 - [BaseTask](#basetask)
+    - [名称匹配规则 (match / names)](#名称匹配规则-match--names)
+    - [帧刷新与等待](#帧刷新与等待)
     - [截图 (Screenshot)](#截图-screenshot)
         - [frame](#frame)
         - [next\_frame](#next_frame)
@@ -49,6 +51,7 @@
     - [任务配置 (Task Configuration)](#任务配置-task-configuration)
     - [屏幕画图 (Screen drawing)](#屏幕画图-screen-drawing)
         - [draw\_boxes](#draw_boxes)
+        - [get\_overlay\_view](#get_overlay_view)
         - [clear\_box](#clear_box)
     - [OCR](#ocr)
         - [ocr](#ocr)
@@ -223,13 +226,13 @@ def crop_frame(self, frame)
 ### Box.center\_distance
 
 ```python
-def center_distance(self, other_box) -> float
+def center_distance(self, other) -> float
 ```
 
 计算当前矩形与另一个矩形中心点之间的距离。
 
 - **参数:**
-    - `other_box` (Box): 另一个 `Box` 对象。
+    - `other` (Box): 另一个 `Box` 对象。
 - **返回:**
     - `float`: 两个矩形中心点之间的欧几里得距离。
 
@@ -238,7 +241,7 @@ def center_distance(self, other_box) -> float
 ### Box.closest\_distance
 
 ```python
-def closest_distance(self, Box other) -> float
+def closest_distance(self, other) -> float
 ```
 
 计算两个矩形边界之间的最短距离。如果两个矩形相交，则距离为 0。
@@ -288,6 +291,50 @@ def find_closest_box(self, direction, boxes, condition=None)
 `BaseTask` 是所有任务类的基类，它提供了任务执行所需的基础功能，如截图、输入、日志记录等。它继承自 `OCR`、`FindFeature` 和
 `ExecutorOperation`，因此包含了这些父类的所有方法。
 
+<a name="名称匹配规则-match--names"></a>
+
+### 名称匹配规则 (match / names)
+
+多个 API 会用 `match` 或 `names` 参数过滤 `Box.name`，例如 `ocr`、`wait_ocr`、`wait_click_ocr`、`find_boxes`
+和 `click_box_if_name_match`。
+
+- `str`: 精确匹配，只有 `box.name == match` 才算匹配。
+- `re.Pattern`: 正则匹配，使用 `re.search(pattern, box.name)`，所以可以匹配文本中的任意一段。
+- `list[str | re.Pattern]`: 可以把字符串和正则任意组合在一个列表里，命中其中任意一个就会保留该 `Box`。
+- 匹配默认区分大小写；需要忽略大小写时，用 `re.compile(..., re.IGNORECASE)`。
+- 这不是模糊匹配，也不会自动做 `contains`。如果要匹配包含某段文字，请用正则，例如 `re.compile("开始|Start")`。
+
+示例：
+
+```python
+import re
+
+self.ocr(match="确定")                         # 只匹配 name 正好是 "确定" 的 OCR 结果
+self.ocr(match=re.compile(r"确定|OK"))         # 匹配包含 "确定" 或 "OK" 的结果
+self.ocr(match=["确定", re.compile(r"^OK$")])  # 字符串和正则可以混用
+```
+
+在需要检测多个字符串或多个正则时，优先使用 `match=[...]` 一次 OCR 后统一过滤，通常比多次调用 `ocr` 更高效。
+
+<a name="帧刷新与等待"></a>
+
+### 帧刷新与等待
+
+`frame` 是当前缓存的屏幕帧。`next_frame()` 和 `sleep()` 都会重置场景并清空当前缓存帧；带有 `after_sleep`
+参数的方法也会在动作后调用 `sleep`，因此同样会清空当前帧。
+
+当循环检测界面，或点击、滑动、按键后界面可能发生变化时，通常需要等待一下再读取新界面，例如：
+
+```python
+self.click_box(button, after_sleep=0)
+self.sleep(0.5)
+boxes = self.ocr(match="确认")
+```
+
+更推荐的写法是优先使用 `wait_` 开头的方法，例如 `wait_ocr`、`wait_click_ocr`、`wait_feature`
+和 `wait_click_feature`。这些方法会自动循环获取新的 frame，调用前通常不需要额外 `sleep`。编写或生成脚本代码时，能用
+`wait_` 方法表达的等待逻辑，尽量使用 `wait_` 方法。
+
 ### 截图 (Screenshot)
 
 <a name="frame"></a>
@@ -312,7 +359,7 @@ def frame(self)
 def next_frame(self)
 ```
 
-强制获取并返回一个新的屏幕帧。这会立即触发一次截图操作，而不是使用缓存的帧。
+强制获取并返回一个新的屏幕帧。这会先重置场景并清空当前缓存帧，然后触发一次截图操作，而不是直接使用旧缓存。
 
 - **返回:**
     - `numpy.ndarray`: 新捕获的屏幕图像帧。
@@ -353,7 +400,7 @@ def adb_ui_dump(self) -> str
 ### click
 
 ```python
-def click(self, x: int | Box | List[Box] = -1, y=-1, move_back=False, name=None, interval=-1, move=True, down_time=0.01,
+def click(self, x: int | Box | List[Box] = -1, y=-1, move_back=False, name=None, interval=-1, move=True, down_time=0.02,
           after_sleep=0, key='left', hcenter=False, vcenter=False)
 ```
 
@@ -368,7 +415,7 @@ def click(self, x: int | Box | List[Box] = -1, y=-1, move_back=False, name=None,
     - `interval` (float): 距离上次点击的最小时间间隔（秒）。
     - `move` (bool): 是否在点击前移动鼠标。
     - `down_time` (float): 鼠标按下的持续时间（秒）。
-    - `after_sleep` (float): 点击后等待的时间（秒）。
+    - `after_sleep` (float): 点击后等待的时间（秒）；会调用 `sleep`，因此会清空当前缓存帧。
     - `key` (str): 要点击的鼠标按键 ('left', 'right', 'middle')。
     - `hcenter`, `vcenter` (bool): 如果点击相对坐标且设为 True，则以屏幕中心为原点。
 - **返回:**
@@ -380,17 +427,20 @@ def click(self, x: int | Box | List[Box] = -1, y=-1, move_back=False, name=None,
 
 ```python
 def click_box(self, box: Box | List[Box] = None, relative_x=0.5, relative_y=0.5, raise_if_not_found=False,
-              move_back=False, down_time=0.01, after_sleep=1)
+              move_back=False, move=True, down_time=0.01, after_sleep=1)
 ```
 
-点击一个 `Box` 对象的相对位置。
+点击一个 `Box` 对象的相对位置。`box` 也可以传入 `Box` 列表（点击第一个）或预定义区域/特征名称字符串。
 
 - **参数:**
-    - `box` (Box | list[Box]): 要点击的 `Box` 对象或 `Box` 列表（默认点击第一个）。
+    - `box` (Box | list[Box] | str): 要点击的 `Box` 对象、`Box` 列表（默认点击第一个）或可通过 `get_box_by_name` 找到的名称。
     - `relative_x` (float): 相对于 `Box` 宽度的 x 坐标比例 (0.0 - 1.0)。
     - `relative_y` (float): 相对于 `Box` 高度的 y 坐标比例 (0.0 - 1.0)。
     - `raise_if_not_found` (bool): 如果 `box` 为 `None` 是否抛出异常。
-    - `after_sleep` (float): 点击后等待的时间（秒）。
+    - `move_back` (bool): 点击后是否将鼠标移回原位。
+    - `move` (bool): 是否在点击前移动鼠标。
+    - `down_time` (float): 鼠标按下的持续时间（秒）。
+    - `after_sleep` (float): 点击后等待的时间（秒）；会调用 `sleep`，因此会清空当前缓存帧。
 
 <a name="click_box_if_name_match"></a>
 
@@ -400,11 +450,16 @@ def click_box(self, box: Box | List[Box] = None, relative_x=0.5, relative_y=0.5,
 def click_box_if_name_match(self, boxes, names, relative_x=0.5, relative_y=0.5)
 ```
 
-在 `Box` 列表中查找名称匹配的第一个 `Box` 并点击。
+在 `Box` 列表中查找名称匹配的 `Box` 并点击。匹配规则见 [名称匹配规则](#名称匹配规则-match--names)。
+当 `names` 是列表时，列表越靠前优先级越高；如果多个框匹配，会返回并点击优先级最高的匹配项。
 
 - **参数:**
     - `boxes` (list[Box]): `Box` 列表。
-    - `names` (str | list[str] | re.Pattern): 要匹配的名称或模式。
+    - `names` (str | re.Pattern | list[str | re.Pattern]): 要匹配的名称或正则模式，可以混用。
+    - `relative_x` (float): 相对于匹配 `Box` 宽度的 x 坐标比例。
+    - `relative_y` (float): 相对于匹配 `Box` 高度的 y 坐标比例。
+- **返回:**
+    - `Box` 或 `None`: 匹配并点击的 `Box`，未找到时返回 `None`。
 
 <a name="click_relative"></a>
 
@@ -468,7 +523,7 @@ def swipe(self, from_x, from_y, to_x, to_y, duration=0.5, after_sleep=0.1, settl
     - `from_x`, `from_y` (int): 滑动起点的绝对坐标。
     - `to_x`, `to_y` (int): 滑动终点的绝对坐标。
     - `duration` (float): 滑动持续时间（秒）。
-    - `after_sleep` (float): 滑动后等待的时间（秒）。
+    - `after_sleep` (float): 滑动后等待的时间（秒）；会调用 `sleep`，因此会清空当前缓存帧。
     - `settle_time` (float): 到达终点后，在松开手指前停留的时间（秒）。
 
 <a name="swipe_relative"></a>
@@ -516,7 +571,7 @@ def send_key(self, key, down_time=0.02, interval=-1, after_sleep=0)
 ### send_key_down
 
 ```python
-def send_key_down(self, key)
+def send_key_down(self, key, after_sleep=0)
 ```
 
 模拟按下键盘按键（不释放）。
@@ -526,7 +581,7 @@ def send_key_down(self, key)
 ### send_key_up
 
 ```python
-def send_key_up(self, key)
+def send_key_up(self, key, after_sleep=0)
 ```
 
 模拟释放键盘按键。
@@ -603,7 +658,7 @@ def move_relative(self, x, y)
 ### back
 
 ```python
-def back(self, *args, **kwargs)
+def back(self, *args, after_sleep=0, **kwargs)
 ```
 
 模拟返回操作，通常是发送 'esc' 键（PC）或返回键（Android）。支持 `after_sleep` 参数。
@@ -670,6 +725,8 @@ def get_global_config_desc(self, option) -> str
 - `int`: 整数输入框 (SpinBox)
 - `float`: 浮点数输入框 (DoubleSpinBox)
 - `list`: 列表修改项 (ModifyListItem)
+    - 可通过 `config_type` 提供 `options_available` (list[str])，限制列表可添加的选项。
+    - 配合 `options_available` 使用 `allow_duplication` (bool, 默认 `False`) 时，可允许重复添加相同选项。
 - `str`: 
     - 长度 > 16 或包含 `\n`: 多行文本框 (TextEdit)
     - 其他情况: 单行文本框 (LineEdit)
@@ -677,14 +734,20 @@ def get_global_config_desc(self, option) -> str
 #### 显示指定配置类型 (self.config_type)
 
 如果需要更复杂的控件（如下拉菜单、多选框或按钮），可以使用 `self.config_type` 进行显式定义。
+`type` 是可选的；当配置项提供 `options` 时，会根据默认值自动推断为下拉框或多选框。
 
 目前支持以下类型：
 
 - **`drop_down`**: 下拉选择框。
     - **参数:** `options` (list[str]): 选项列表。
+- **`sub_configs`**: 可用于下拉选择框或布尔开关的可选参数。它根据当前值控制其他配置项是否显示；key 是选项值或 `True`/`False`，value 是需要显示的配置项名称列表。这些配置项会按照列表顺序显示在当前配置项下方，未包含在当前值列表中的配置项会被隐藏。
 - **`multi_selection`**: 多选列表。
     - **参数:** `options` (list[str]): 选项列表。
 - **`text_edit`**: 强制使用多行文本框。
+- **`file_selector`**: 文件或文件夹选择器。配置值必须是 `str`，界面会以只读文本显示当前值并提供按钮打开选择器。
+    - **参数:** `selector_type` (str, 可选): 选择器类型，`"file"` 或 `"folder"`，默认 `"file"`。
+    - **参数:** `dialog_title` (str, 可选): 选择器窗口标题。
+    - **参数:** `filter` (str, 可选): 文件选择器过滤器，例如 `"Images (*.png *.jpg);;All Files (*)"`，仅在 `selector_type` 为 `"file"` 时生效。
 - **`global`**: 引用全局配置项。
 - **`button` (NEW)**: 在配置区域显示一个或多个按钮，用于触发特定方法。
     - **参数:**
@@ -703,12 +766,20 @@ class MyTask(BaseTask):
         self.default_config = {
             'Run Count': 1,
             'Mode': 'Default',
+            'Input Path': '',
             'Advanced Tool': 'Action' # 占位符
         }
         self.config_type = {
             'Mode': {
-                'type': 'drop_down', 
-                'options': ['Default', 'Fast']
+                'options': ['Default', 'Fast'],
+                'sub_configs': {
+                    'Fast': ['Advanced Tool']
+                }
+            },
+            'Input Path': {
+                'type': 'file_selector',
+                'selector_type': 'folder',
+                'dialog_title': 'Select Input'
             },
             'Advanced Tool': {
                 'type': 'button',
@@ -762,6 +833,75 @@ def clear_box(self)
 
 清除屏幕上由 `draw_boxes` 绘制的所有框。
 
+<a name="get_overlay_view"></a>
+
+### get\_overlay\_view
+
+```python
+def get_overlay_view(self)
+```
+
+返回覆盖在捕获窗口上的原始 Qt overlay widget。`BaseTask` 和 `CustomTab` 可直接调用此方法；
+配置的 `my_app` 实例也会获得同名方法。无界面运行时返回 `None`。
+
+任务线程需要通过 `overlay_view.draw(key, callback, duration=None)` 注册自定义绘制。回调会在
+Qt 绘制线程中执行，参数为 `(painter, overlay_view)`，可使用 `QPainter` 绘制任意内容。存在
+自定义绘制内容时 overlay 会自动显示，不受 `Enable Boxes` 开关影响。`duration` 为秒数；不传
+时持续显示，直到调用 `overlay_view.clear_draw(key)` 或 `overlay_view.clear_draw()`：
+
+```python
+from PySide6.QtGui import QColor, QFont, QPen
+from ok import TriggerTask
+
+
+class StatusOverlayTask(TriggerTask):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.default_config = {'_enabled': True}
+        self.trigger_interval = 0.5
+
+    def run(self):
+        overlay = self.get_overlay_view()
+        if overlay is None:
+            return
+
+        status = "Tracking"
+
+        def paint(painter, view):
+            painter.setPen(QPen(QColor(0, 255, 120), 2))
+            painter.drawRect(30, 30, 240, 64)
+            painter.setFont(QFont("Arial", 16))
+            painter.drawText(48, 70, status)
+
+        overlay.draw("status", paint, duration=1)
+
+    def on_destroy(self):
+        overlay = self.get_overlay_view()
+        if overlay is not None:
+            overlay.clear_draw("status")
+```
+
+应用配置可提供 `blur_area(width, height)` 回调，返回一个 `Box` 或 `list[Box]`，用于遮挡
+游戏 UID 等静态区域：
+
+```python
+from ok import Box
+
+def blur_area(width, height):
+    return Box(width - 240, height - 42, 240, 42)
+
+config = {
+    'blur_area': blur_area,
+}
+```
+
+配置后，基本设置中会出现 `Enable Blur` 开关，启用后可通过子配置 `Blur Algorithm` 选择
+`Inpaint`（默认）或 `Blur`。`Inpaint` 会使用区域周围的像素重建内容，适用于从较简单背景上移除 UID。
+开启时只在游戏窗口位于前台时显示处理后的区域；按 `Blur Interval` 检查变化，默认为 `1`
+秒，设为 `0` 时每个 `next_frame` 均检查。保存截图时始终应用所选算法，与该开关无关。若还配置了
+`screenshot_processor`，它会在处理完成后执行。调试面板中的
+`Enable Boxes` 仅启用框绘制；overlay 只在有框、处理区域或自定义绘制内容需要显示时出现。
+
 ### OCR
 
 <a name="ocr"></a>
@@ -769,18 +909,27 @@ def clear_box(self)
 ### ocr
 
 ```python
-def ocr(self, x=0, y=0, to_x=1, to_y=1, match=None, width=0, height=0, box=None, threshold=0, frame=None,
-        target_height=0, use_grayscale=False, log=False, frame_processor=None, lib='default')
+def ocr(self, x=0, y=0, to_x=1, to_y=1, match=None, width=0, height=0, box=None, name=None,
+        threshold=0, frame=None, target_height=0, use_grayscale=False, log=False,
+        screenshot=False, frame_processor=None, lib='default')
 ```
 
-对屏幕指定区域进行光学字符识别（OCR）。
+对屏幕指定区域进行光学字符识别（OCR）。如果不传 `match`，返回识别出的全部文本框；如果传了 `match`，只返回名称匹配的文本框。
 
 - **参数:**
-    - `x`, `y`, `to_x`, `to_y` (float): 区域的相对坐标。
-    - `match` (str | re.Pattern | list): 用于匹配识别结果的字符串或正则表达式。
-    - `box` (Box, optional): 指定一个 `Box` 对象作为识别区域。
-    - `threshold` (float): 识别结果的置信度阈值。
-    - `target_height` (int): 识别前将图像缩放到的目标高度，可以提高识别准确率。
+    - `x`, `y`, `to_x`, `to_y` (float): 识别区域的相对坐标；未传 `box` 时使用。
+    - `match` (str | re.Pattern | list[str | re.Pattern] | None): 用于过滤识别结果的名称匹配条件，见 [名称匹配规则](#名称匹配规则-match--names)。
+    - `width`, `height` (float): 识别区域的相对宽高；为 `0` 时使用 `to_x - x`、`to_y - y`。
+    - `box` (Box | str, optional): 指定一个 `Box` 或预定义区域/特征名称作为识别区域，优先级高于相对坐标。
+    - `name` (str, optional): 给识别区域命名，主要用于日志和调试绘制。
+    - `threshold` (float): OCR 结果的置信度阈值；为 `0` 时使用 `self.ocr_default_threshold`。
+    - `frame` (numpy.ndarray, optional): 指定图像帧；不传时使用当前屏幕帧。
+    - `target_height` (int): 识别前将图像缩放到的目标高度，可以提高识别准确率或速度。
+    - `use_grayscale` (bool): 识别前是否转为灰度图。
+    - `log` (bool): 是否输出 OCR 结果日志。
+    - `screenshot` (bool): 是否保存 OCR 调试截图。
+    - `frame_processor` (callable, optional): OCR 前对裁剪图像做自定义处理。
+    - `lib` (str): 使用 `config['ocr']` 中哪个 OCR 配置，默认 `"default"`。
 - **返回:**
     - `list[Box]`: 包含识别结果的 `Box` 对象列表，`Box.name` 为识别出的文本。
 
@@ -789,26 +938,31 @@ def ocr(self, x=0, y=0, to_x=1, to_y=1, match=None, width=0, height=0, box=None,
 ### wait\_ocr
 
 ```python
-def wait_ocr(self, ..., time_out=0, raise_if_not_found=False, settle_time=-1)
+def wait_ocr(self, x=0, y=0, to_x=1, to_y=1, width=0, height=0, name=None, box=None, match=None,
+             threshold=0, frame=None, target_height=0, time_out=0, post_action=None,
+             raise_if_not_found=False, log=False, screenshot=False, settle_time=-1, lib="default")
 ```
 
-等待直到在指定区域内 OCR 识别到匹配的文本。参数与 `ocr` 类似。
+等待直到在指定区域内 OCR 识别到文本。大多数参数与 `ocr` 相同；`match` 支持字符串、正则以及两者混合列表，见 [名称匹配规则](#名称匹配规则-match--names)。
 
 - **返回:**
-    - `list[Box]` 或 `None`: 找到的文本 `Box` 列表，或在超时后返回 `None`。
+    - `list[Box]` 或 `None`: 找到的文本 `Box` 列表；超时且未抛异常时返回 `None`。
 
 <a name="wait_click_ocr"></a>
 
 ### wait\_click\_ocr
 
 ```python
-def wait_click_ocr(self, ..., time_out=0, raise_if_not_found=False, after_sleep=0, settle_time=-1)
+def wait_click_ocr(self, x=0, y=0, to_x=1, to_y=1, width=0, height=0, box=None, name=None, match=None,
+                   threshold=0, frame=None, target_height=0, time_out=0, raise_if_not_found=False,
+                   recheck_time=0, after_sleep=0, post_action=None, log=False, screenshot=False,
+                   settle_time=-1, lib="default")
 ```
 
-等待直到 OCR 识别到匹配的文本，并点击第一个找到的结果。参数与 `ocr` 类似。
+等待直到 OCR 识别到匹配的文本，并点击找到的结果中的第一个框。参数与 `ocr` 类似；`recheck_time > 0` 时会在等待命中后短暂等待并再 OCR 一次。
 
 - **返回:**
-    - `Box` 或 `None`: 被点击的 `Box` 对象，如果未找到则返回 `None`。
+    - `list[Box]` 或 `None`: 被点击前得到的 OCR `Box` 列表；未找到时返回 `None`。
 
 <a name="add_text_fix"></a>
 
@@ -830,15 +984,21 @@ def add_text_fix(self, fix)
 ### find\_feature
 
 ```python
-def find_feature(self, feature_name=None, box=None, threshold=0, ...) -> List[Box]
+def find_feature(self, feature_name=None, horizontal_variance=0, vertical_variance=0, threshold=0,
+                 use_gray_scale=False, x=-1, y=-1, to_x=-1, to_y=-1, width=-1, height=-1, box=None,
+                 canny_lower=0, canny_higher=0, frame_processor=None, template=None,
+                 match_method=cv2.TM_CCOEFF_NORMED, screenshot=False, mask_function=None,
+                 frame=None, limit=0, target_height=0) -> List[Box]
 ```
 
 在指定区域内查找一个或多个图像特征。
 
 - **参数:**
     - `feature_name` (str | list[str]): 要查找的特征名称。
-    - `box` (Box | str, optional): 在该 `Box` 区域内进行搜索。
+    - `box` (Box | str, optional): 在该 `Box` 区域内进行搜索；字符串会通过 `get_box_by_name` 转为区域。
     - `threshold` (float): 匹配的置信度阈值。
+    - `limit` (int): 限制返回数量；`0` 表示不限制。
+    - `frame` (numpy.ndarray, optional): 指定搜索帧；不传时使用当前屏幕帧。
 - **返回:**
     - `list[Box]`: 找到的所有匹配特征的 `Box` 对象列表。
 
@@ -847,7 +1007,10 @@ def find_feature(self, feature_name=None, box=None, threshold=0, ...) -> List[Bo
 ### find\_one
 
 ```python
-def find_one(self, feature_name=None, ...) -> Box
+def find_one(self, feature_name=None, horizontal_variance=0, vertical_variance=0, threshold=0,
+             use_gray_scale=False, box=None, canny_lower=0, canny_higher=0,
+             frame_processor=None, template=None, mask_function=None, frame=None,
+             match_method=cv2.TM_CCOEFF_NORMED, screenshot=False, limit=1, target_height=0) -> Box
 ```
 
 查找单个图像特征，并返回置信度最高的一个。参数与 `find_feature` 相同。
@@ -860,7 +1023,10 @@ def find_one(self, feature_name=None, ...) -> Box
 ### wait\_feature
 
 ```python
-def wait_feature(self, feature, time_out=0, raise_if_not_found=False, settle_time=-1, ...)
+def wait_feature(self, feature, horizontal_variance=0, vertical_variance=0, threshold=0,
+                 time_out=0, pre_action=None, post_action=None, use_gray_scale=False, box=None,
+                 raise_if_not_found=False, canny_lower=0, canny_higher=0, settle_time=-1,
+                 frame_processor=None, target_height=0)
 ```
 
 等待直到在屏幕上找到指定的图像特征。
@@ -876,7 +1042,11 @@ def wait_feature(self, feature, time_out=0, raise_if_not_found=False, settle_tim
 ### wait\_click\_feature
 
 ```python
-def wait_click_feature(self, feature, time_out=0, raise_if_not_found=True, after_sleep=0, ...)
+def wait_click_feature(self, feature, horizontal_variance=0, vertical_variance=0, threshold=0,
+                       relative_x=0.5, relative_y=0.5, time_out=0, pre_action=None,
+                       post_action=None, box=None, raise_if_not_found=True, use_gray_scale=False,
+                       canny_lower=0, canny_higher=0, click_after_delay=0, settle_time=-1,
+                       after_sleep=0, target_height=0)
 ```
 
 等待直到找到指定的图像特征，并对其进行点击。
@@ -926,7 +1096,7 @@ def feature_exists(self, feature_name: str) -> bool
 ### find\_feature\_and\_set
 
 ```python
-def find_feature_and_set(self, features, threshold=0) -> bool
+def find_feature_and_set(self, features, horizontal_variance=0, vertical_variance=0, threshold=0) -> bool
 ```
 
 查找多个特征并将结果作为同名属性设置到当前任务对象中。
@@ -941,20 +1111,24 @@ def find_feature_and_set(self, features, threshold=0) -> bool
 ### find\_best\_match\_in\_box
 
 ```python
-def find_best_match_in_box(self, box, to_find, threshold) -> Box
+def find_best_match_in_box(self, box, to_find, threshold, use_gray_scale=False,
+                           canny_lower=0, canny_higher=0,
+                           frame_processor=None, mask_function=None) -> Box
 ```
 
-在给定的 `Box` 内寻找 `to_find` 列表中置信度最高的一个特征。
+在给定的 `Box` 内寻找 `to_find` 列表中置信度最高的一个特征。`to_find` 应为特征名称列表。
 
 <a name="find_first_match_in_box"></a>
 
 ### find\_first\_match\_in\_box
 
 ```python
-def find_first_match_in_box(self, box, to_find, threshold) -> Box
+def find_first_match_in_box(self, box, to_find, threshold, use_gray_scale=False,
+                            canny_lower=0, canny_higher=0,
+                            frame_processor=None, mask_function=None) -> Box
 ```
 
-在给定的 `Box` 内寻找 `to_find` 列表中第一个匹配的特征。
+在给定的 `Box` 内按 `to_find` 顺序查找，第一个找到的特征会被立即返回。
 
 ### 找色 (Color finding)
 
@@ -981,7 +1155,7 @@ def calculate_color_percentage(self, color, box: Box | str) -> float
 ### notification
 
 ```python
-def notification(self, message, title=None, error=False, tray=False, show_tab=None)
+def notification(self, message, title=None, error=False, tray=False, show_tab=None, params=None)
 ```
 
 在主界面显示一个通知信息条或系统托盘通知。
@@ -990,6 +1164,7 @@ def notification(self, message, title=None, error=False, tray=False, show_tab=No
     - `message` (str): 通知内容。
     - `tray` (bool): 是否同时显示系统托盘通知。
     - `show_tab` (str): 点击通知时跳转到的 UI 选项卡。
+    - `params` (any): 随通知一起传递给 UI 的附加参数。
 
 <a name="info_set"></a>
 
@@ -1123,27 +1298,35 @@ def adb_shell(self, *args, **kwargs) -> str
 def ensure_in_front(self)
 ```
 
-确保游戏窗口或 ADB 模拟器处于前台显示状态。
+确保游戏窗口或 ADB 模拟器处于前台显示状态。只有目标应用或游戏必须在前台才能接收输入时，才需要主动调用此方法；大部分支持后台输入的设备或窗口交互方式不需要调用。
 
 <a name="box_of_screen"></a>
 
 ### box\_of\_screen
 
 ```python
-def box_of_screen(self, x, y, to_x=1.0, to_y=1.0, width=0.0, height=0.0, name=None, hcenter=False, vcenter=False) -> Box
+def box_of_screen(self, x, y, to_x=1.0, to_y=1.0, width=0.0, height=0.0, name=None,
+                  hcenter=False, vcenter=False, confidence=1.0) -> Box
 ```
 
 根据相对比例创建一个相对于当前屏幕尺寸的 `Box` 对象。
 
 - **参数:**
     - `x`, `y` (float): 相对于屏幕的相对坐标 (0.0 - 1.0)。
+    - `to_x`, `to_y` (float): 右下角相对坐标；未显式指定 `width`/`height` 时用于计算大小。
+    - `width`, `height` (float): 相对宽高；为 `0` 时根据 `to_x`/`to_y` 计算。
+    - `name` (str, optional): 生成的 `Box` 名称。
+    - `hcenter`, `vcenter` (bool): 在非标准屏幕比例下按水平/垂直居中规则缩放坐标。
+    - `confidence` (float): 写入返回 `Box.confidence` 的置信度。
 
 <a name="box_of_screen_scaled"></a>
 
 ### box\_of\_screen\_scaled
 
 ```python
-def box_of_screen_scaled(self, original_screen_width, original_screen_height, x_original, ...) -> Box
+def box_of_screen_scaled(self, original_screen_width, original_screen_height, x_original, y_original,
+                         to_x=0, to_y=0, width_original=0, height_original=0,
+                         name=None, hcenter=False, vcenter=False, confidence=1.0) -> Box
 ```
 
 根据原始参考屏幕的分辨率，将坐标缩放到当前屏幕分辨率并创建一个 `Box`。
@@ -1212,7 +1395,8 @@ def wait_scene(self, scene_type=None, time_out=0, pre_action=None, post_action=N
 def sleep(self, timeout)
 ```
 
-让当前任务休眠指定秒数。休眠期间会处理脚本暂停和 `sleep_check`。
+让当前任务休眠指定秒数。调用时会重置场景并清空当前缓存帧；休眠期间会处理脚本暂停和 `sleep_check`。
+如果刚执行了会改变界面的操作，常用 `sleep(0.5)` 等待界面稳定后再读取新的 `frame`；如果使用 `wait_` 开头的方法，则通常不需要在调用前手动 `sleep`。
 
 <a name="sleep_check"></a>
 
@@ -1273,3 +1457,10 @@ def find_boxes(self, boxes, match=None, boundary=None) -> list[Box]
 ```
 
 对 `Box` 列表进行过滤，支持名称匹配和边界筛选。
+
+- **参数:**
+    - `boxes` (list[Box]): 待过滤的 `Box` 列表。
+    - `match` (str | re.Pattern | list[str | re.Pattern] | None): 名称匹配条件，见 [名称匹配规则](#名称匹配规则-match--names)。
+    - `boundary` (Box | str | None): 只保留完全位于该边界内的 `Box`；字符串会通过 `get_box_by_name` 转为边界。
+- **返回:**
+    - `list[Box]`: 过滤后的 `Box` 列表。

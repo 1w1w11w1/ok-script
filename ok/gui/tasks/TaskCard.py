@@ -1,5 +1,5 @@
-from PySide6.QtWidgets import QHBoxLayout, QWidget, QSizePolicy
-from qfluentwidgets import FluentIcon, PushButton, SwitchButton, MessageBox
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget, QSizePolicy
+from qfluentwidgets import FluentIcon, PrimaryPushButton, PushButton, SwitchButton, MessageBox
 
 from ok import Logger, BaseTask, og
 from ok.gui.Communicate import communicate
@@ -20,9 +20,14 @@ class TaskCard(ConfigCard):
         self.button_container = QWidget()
         self.button_layout = QHBoxLayout(self.button_container)
         self.button_layout.setContentsMargins(0, 0, 0, 0)
-        self.button_layout.setSpacing(6)
+        self.button_layout.setSpacing(8)
         self.button_container.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.addWidget(self.button_container)
+
+        self.waiting_label = QLabel(self)
+        self.waiting_label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.waiting_label.setMaximumWidth(360)
+        self.waiting_label.hide()
 
         self.instructions_button = PushButton(FluentIcon.INFO, self.tr("Instructions"), self)
         self.instructions_button.clicked.connect(self.show_instructions)
@@ -40,7 +45,7 @@ class TaskCard(ConfigCard):
             self.stop_button = PushButton(OKIcon.STOP, self.tr("Stop"), self)
             self.stop_button.clicked.connect(self.stop_clicked)
 
-            self.start_button = PushButton(FluentIcon.PLAY, self.tr("Start"), self)
+            self.start_button = PrimaryPushButton(FluentIcon.PLAY, self.tr("Start"), self)
             self.start_button.clicked.connect(self.start_clicked)
             self.enable_button = None
         else:
@@ -54,6 +59,7 @@ class TaskCard(ConfigCard):
 
         # Collect all buttons in display order
         self.all_buttons = [b for b in [
+            self.waiting_label,
             self.instructions_button,
             self.edit_button,
             self.pause_button,
@@ -65,8 +71,24 @@ class TaskCard(ConfigCard):
         self.update_buttons(self.task)
         communicate.task.connect(self.update_buttons)
 
+    def update_content(self):
+        content = ""
+        if self.onetime:
+            waiting_for = og.executor.waiting_for_task(self.task)
+            if waiting_for:
+                content = self.tr("Waiting for {task_name} task to be completed").format(
+                    task_name=og.app.tr(waiting_for.name)
+                )
+        self.waiting_label.setText(content)
+        self.waiting_label.setToolTip(content)
+        self.waiting_label.setVisible(bool(content))
+
     def start_clicked(self):
         self.setExpand(False)
+        if self.task.enabled and self.task.paused:
+            logger.info(f"resume paused task {self.task}")
+            self.task.unpause()
+            return
         if self.task.first_run_alert:
             if not self.task.config.get('_first_run_alert'):
                 title = og.app.tr('Alert')
@@ -135,10 +157,11 @@ class TaskCard(ConfigCard):
                 self.button_layout.addWidget(btn)
 
     def update_buttons(self, task):
-        if task == self.task:
+        if task == self.task or self.onetime:
             # Determine visibility for instructions button
             has_instructions = bool(getattr(self.task, 'instructions', None))
             self.instructions_button.setVisible(has_instructions)
+            self.update_content()
 
             if self.onetime:
                 if self.task.enabled:

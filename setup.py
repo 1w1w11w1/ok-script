@@ -12,7 +12,7 @@ MODULE_NAME = "ok-script"
 obtainer = GetPyPiLatestVersion()
 latest_version = obtainer(MODULE_NAME)
 
-VERSION_NUM = obtainer.version_add_one(latest_version, add_patch=True)
+VERSION_NUM = os.environ.get('OK_SCRIPT_BUILD_VERSION') or obtainer.version_add_one(latest_version, add_patch=True)
 print(f'latest_version is {latest_version} new version is {VERSION_NUM}')
 
 setuptools.setup(
@@ -28,14 +28,18 @@ setuptools.setup(
     include_package_data=True,
     classifiers=[
         "Programming Language :: Python :: 3",
+        "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
+        "Programming Language :: Python :: 3.14",
         "Intended Audience :: Developers",
         "License :: OSI Approved :: MIT License",
         "Operating System :: Microsoft :: Windows",
     ],
     install_requires=[
         'pywin32>=306',
-        'pyappify>=1.0.2',
-        'PySide6-Fluent-Widgets==1.8.3',
+        'pyappify>=1.0.6',
+        'PySide6-Fluent-Widgets>=1.8.3',
         'typing-extensions>=4.11.0',
         'requests>=2.32.3',
         'psutil>=6.0.0',
@@ -48,6 +52,6 @@ setuptools.setup(
             'ok=ok.cli:main',
         ],
     },
-    python_requires='==3.12.*',
+    python_requires='>=3.11',
     zip_safe=False,
 )
